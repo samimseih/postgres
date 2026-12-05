@@ -305,7 +305,10 @@ typedef struct PgStat_KindInfo
 	 * Release references to entries of this kind after their flush, and to
 	 * entries created at the end of the creating transaction?  For kinds
 	 * whose entries are dropped often, so that they are freed without asking
-	 * all backends to release their references.
+	 * all backends to release their references.  References to dropped
+	 * entries of such kinds are also released, discarding their pending
+	 * statistics, within transactions and on pgstat_request_entry_refs_gc(),
+	 * so the kind must not keep a reference across a lookup or a flush.
 	 */
 	bool		release_refs_after_flush:1;
 
@@ -931,6 +934,8 @@ extern void pgstat_reset_matching_entries(bool (*do_reset) (PgStatShared_HashEnt
 extern void pgstat_request_entry_refs_gc(void);
 extern void pgstat_release_flushed_entry_refs(void);
 extern void pgstat_release_created_entry_refs(void);
+extern void pgstat_release_stale_entry_refs(void);
+extern bool pgstat_flush_in_progress(void);
 extern dsa_pointer pgstat_alloc_entry_body(PgStat_Kind kind);
 extern PgStatShared_Common *pgstat_init_entry(PgStat_Kind kind,
 											  PgStatShared_HashEntry *shhashent,

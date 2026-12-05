@@ -838,6 +838,8 @@ pgstat_report_stat_internal(bool force, bool nowait)
 		/* No flush will release the references without pending statistics */
 		if (!IsTransactionOrTransactionBlock())
 			pgstat_release_flushed_entry_refs();
+		else
+			pgstat_release_stale_entry_refs();
 		return 0;
 	}
 
@@ -898,10 +900,14 @@ pgstat_report_stat_internal(bool force, bool nowait)
 
 		/*
 		 * Release the other references of kinds that must not outlive the
-		 * flush, now that their pending statistics are flushed.
+		 * flush, now that their pending statistics are flushed.  Within a
+		 * transaction, release only those to dropped entries, so that a long
+		 * transaction does not keep them allocated until it ends.
 		 */
 		if (!IsTransactionOrTransactionBlock())
 			pgstat_release_flushed_entry_refs();
+		else
+			pgstat_release_stale_entry_refs();
 
 		/* flush of other stats kinds */
 		if (pgstat_report_fixed)
@@ -1017,6 +1023,15 @@ pgstat_force_next_flush(void)
 		pgstat_report_stat(true);
 
 	pgStatForceNextFlush = true;
+}
+
+/*
+ * Is a flush of pending statistics in progress in this backend?
+ */
+bool
+pgstat_flush_in_progress(void)
+{
+	return pgStatFlushInProgress;
 }
 
 /*

@@ -666,9 +666,10 @@ pgstat_get_entry_ref(PgStat_Kind kind, Oid dboid, uint64 objid, bool create,
 	/*
 	 * Check if other backends dropped stats that could not be deleted because
 	 * somebody held references to it. If so, check this backend's references.
-	 * This is not expected to happen often. The location of the check is a
-	 * bit random, but this is a relatively frequently called path, so better
-	 * than most.
+	 * This is not expected to happen often, though a kind with
+	 * release_refs_after_flush may also ask for it when its dropped entries
+	 * pile up. The location of the check is a bit random, but this is a
+	 * relatively frequently called path, so better than most.
 	 */
 	if (pgstat_need_entry_refs_gc())
 		pgstat_gc_entry_refs();
@@ -1016,11 +1017,19 @@ pgstat_gc_entry_refs(void)
 		if (!pgstat_entry_ref_is_stale(entry_ref))
 			continue;
 
-		/* cannot gc shared ref that has pending data */
-		if (entry_ref->pending != NULL)
+		/*
+		 * A reference with pending data cannot be released, except for kinds
+		 * with release_refs_after_flush outside of a flush, whose pending
+		 * statistics are discarded, as a lookup of the entry would.  This
+		 * reaches the backends that do not flush for a while, such as one
+		 * running a long procedure.
+		 */
+		if (entry_ref->pending != NULL &&
+			(!pgstat_kind_releases_refs(ent->key.kind) ||
+			 pgstat_flush_in_progress()))
 			continue;
 
-		pgstat_release_entry_ref(ent->key, entry_ref, false);
+		pgstat_release_entry_ref(ent->key, entry_ref, true);
 	}
 
 	pgStatSharedRefAge = curage;
@@ -1069,6 +1078,28 @@ pgstat_release_flushed_entry_refs(void)
 {
 	if (pgStatNumReleaseRefs > 0)
 		pgstat_release_matching_entry_refs(false, match_flushed_entry_ref, 0);
+}
+
+static bool
+match_stale_entry_ref(PgStat_EntryRefHashEntry *ent, Datum match_data)
+{
+	return ent->entry_ref->shared_stats != NULL &&
+		pgstat_kind_releases_refs(ent->key.kind) &&
+		pgstat_entry_ref_is_stale(ent->entry_ref);
+}
+
+/*
+ * Release this backend's references to dropped or reinitialized entries of
+ * kinds with release_refs_after_flush, discarding their pending statistics,
+ * as a lookup of the entry would.  Called within a transaction, where the
+ * references of the entries still in use are kept until its end, so that
+ * dropped entries are freed without waiting for that.
+ */
+void
+pgstat_release_stale_entry_refs(void)
+{
+	if (pgStatNumReleaseRefs > 0)
+		pgstat_release_matching_entry_refs(true, match_stale_entry_ref, 0);
 }
 
 /*
@@ -1277,8 +1308,9 @@ pgstat_drop_database_and_contents(Oid dboid)
  * can be reclaimed later by a different backend calling
  * pgstat_gc_entry_refs().  Kinds with release_refs_after_flush can skip
  * this, as the references of other backends are released at their next
- * report of statistics outside a transaction, which a long transaction only
- * delays.
+ * flush, which a long statement only delays.  They can still request it
+ * when such entries pile up, as their references are then released even
+ * with pending statistics.
  */
 bool
 pgstat_drop_entry(PgStat_Kind kind, Oid dboid, uint64 objid,
